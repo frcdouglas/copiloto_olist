@@ -1,0 +1,153 @@
+# Copiloto de Inteligência de Produto e Retenção (Olist E-Commerce)
+
+Sistema ponta a ponta de **ciência de dados, engenharia de dados e IA generativa** construído sobre os dados reais da **Olist Brazilian E-Commerce** para prever risco de churn/detração de clientes, extrair sentimento e motivos de reclamação via Deep Learning em reviews reais em português e cruzar esses sinais com a base de conhecimento corporativa (RAG) para prescrever ações concretas de produto e retenção via API REST.
+
+---
+
+## Status do Desenvolvimento (Sprints Ágeis)
+
+| Sprint | Escopo Principal | Status |
+| :--- | :--- | :---: |
+| **Sprint 1** | Modelagem Medallion no PostgreSQL (`bronze`/`silver`/`gold`), ingestão MongoDB, SQL analítico anti-*leakage*, EDA executiva e recomendações de produto | Concluída |
+| **Sprint 2** | Deep Learning NLP em CPU (sentimento + categorização de reclamações), benchmark ML com sinais históricos de NLP, SHAP e MLflow | Próxima |
+| **Sprint 3** | Base de conhecimento interna (8 documentos PT-BR), vetorização no Qdrant e motor RAG com LangChain | Planejada |
+| **Sprint 4** | FastAPI (Swagger + Pydantic), Dashboard Streamlit, Docker Compose completo, Pytest e CI no GitHub Actions | Planejada |
+
+---
+
+## Arquitetura do Sistema (Medallion + Persistência Poliglota)
+
+```mermaid
+flowchart TD
+    CSV["9 CSVs Olist (base_de_dados/)"] --> B["PostgreSQL: bronze.* (Raw COPY)"]
+    B --> S["PostgreSQL: silver.* (Limpo, Tipado, PKs/FKs, CEPs Mediana)"]
+    S --> G["PostgreSQL: gold.* (Tabelas Físicas: EDA, Feature Store e KPIs)"]
+
+    B --> MG[("MongoDB: order_reviews & copilot_interactions")]
+    G --> MG
+
+    MG --> NLP["Sprint 2: NLP Transformer CPU (Sentimento + Motivo)"]
+    NLP -->|"Enriquecimento JSON"| MG
+    NLP -->|"Sinais Enxutos"| S
+
+    G --> ML["Sprint 2: XGBoost / LightGBM + SHAP + MLflow"]
+    KB["Sprint 3: Base Interna PT-BR"] --> QD[("Qdrant Vetorial")]
+
+    ML --> API["Sprint 4: FastAPI REST"]
+    G --> API
+    MG --> API
+    QD --> RAG["Sprint 3: LangChain RAG"]
+    API <--> RAG
+    UI["Sprint 4: Streamlit Demo"] <--> API
+```
+
+### Por que 3 bancos de dados?
+- **PostgreSQL (`olist`)**: persistência relacional e analítica em arquitetura **Medallion (`bronze` → `silver` → `gold`)**, com Feature Store física construída via CTEs e *Window Functions* temporais (`RANGE ... INTERVAL '1 second' PRECEDING`) para garantir **zero *data leakage***.
+- **MongoDB (`olist_copilot`)**: persistência documental para os **99.224 reviews desestruturados** (42.706 com texto em português), suportando enriquecimento NLP evolutivo com checkpoint em CPU (`nlp_processed`) e auditoria de interações do Copiloto (`copilot_interactions`).
+- **Qdrant**: banco vetorial dedicado para busca semântica com filtros por metadados sobre políticas internas de retenção e produto.
+
+---
+
+## Principais Achados da Análise Exploratória (Sprint 1)
+
+Análise conduzida em [`notebooks/01_eda_product_intelligence.ipynb`](notebooks/01_eda_product_intelligence.ipynb) sobre **99.441 pedidos** (`96.096` clientes únicos, **R\$ 15,84M em GMV**, nota média **4,09**).
+
+### Definição de Churn / Detração (`is_churn_risk`)
+Como a Olist é um marketplace sem mensalidade (~93,6% dos pedidos vêm de clientes de compra única), modelamos o risco real de perda de cliente (`is_churn_risk = 1`, **14,95%** da base rotulada) quando há **cancelamento/indisponibilidade do pedido** ou **experiência detratora severa (`review_score <= 2`)**, separando estritamente predição operacional (sem *leakage* do review atual) do diagnóstico pós-feedback.
+
+### 1. O "Penhasco" Logístico: Ponto de Inflexão em **D+2**
+| Faixa de Entrega vs Prazo Estimado | Pedidos | Nota Média | Taxa de Detratores |
+| :--- | ---: | :---: | :---: |
+| Muito adiantado (`<= -10d`) | 56.932 | 4,32 | 8,96% |
+| No prazo (`-3d` a `0d`) | 4.706 | 4,13 | 11,22% |
+| Atraso leve (`0d` a `+2d`) | 2.099 | 3,91 | 15,34% |
+| **Atraso moderado (`+2d` a `+5d`)** | **1.466** | **2,81** | **46,18%** |
+| Atraso alto (`+5d` a `+10d`) | 1.859 | 1,89 | 73,91% |
+| Atraso severo (`+10d` a `+20d`) | 1.382 | 1,66 | 80,32% |
+
+> Entre `0d` e `+2d` ainda há tolerância do cliente; após **+2 dias de atraso**, a taxa de detratores **triplica** (`15,34%` → `46,18%`) e ultrapassa **73%** a partir de `+5 dias`.
+
+### 2. Pedidos Multi-Item Multiplicam o Risco em até **2,8x**
+- **1 item** (`88.244` pedidos): **12,80%** de risco (nota `4,16`)
+- **2 itens** (`7.440` pedidos): **26,38%** de risco (nota `3,65`) — **mais que dobra**
+- **3 a 4 itens** (`1.797` pedidos): **31,22%** de risco (nota `3,46`)
+- **5+ itens** (`453` pedidos): **36,20%** de risco (nota `3,28`)
+
+### 3. Concentração Geográfica, de Categorias e de Sellers
+- **Rio de Janeiro (RJ)** é o maior ofensor em escala fora de SP: mesmo com distância média curta (**487 km**), soma **12.852 pedidos** com **20,92%** de risco e **13,47%** de atraso (além de estados do Nordeste com distância > 1.600 km como AL `24,15%`, MA `22,51%` e SE `22,06%`).
+- **Categorias críticas** (`>= 300` pedidos): `moveis_escritorio` (**22,70%**, nota `3,62`), `audio` (**21,57%**) e `casa_conforto` (**18,50%**) lideram em taxa; `cama_mesa_banho` (`9.328` pedidos, R\$ 1,24M, `16,65%`) e `informatica_acessorios` (`6.670` pedidos, R\$ 1,06M, `16,13%`) dominam em impacto financeiro.
+- **Sellers reincidentes**: apenas **42 sellers** (6,7% dos 624 sellers com `>= 30` pedidos) apresentam taxa de risco `>= 25%` e concentram **1.388 pedidos detratores** — incluindo casos com **50% de detratores e apenas 13,7% de atraso**, apontando falha de qualidade/separação e não apenas transporte.
+- **Frete extremo**: quando o frete iguala ou supera o preço do produto (`>= 100%`, `3.133` pedidos), o risco sobe de `~14,2%` para **16,92%**.
+
+### 4. Voz do Cliente (Prévia dos Reviews em Português)
+- **77,34%** dos clientes que dão **nota 1** escrevem comentários (média de 103 caracteres), contra apenas **38,03%** na nota 5.
+- Nos **10.994 reviews detratores com texto**, os bigramas mais frequentes revelam 4 dores centrais: **não entrega/atraso** (*"não recebi"* `1.759` + *"nao recebi"* `253`, *"não entregue"* `577`, *"não chegou"* `529`, *"estou aguardando"* `311`, *"prazo entrega"* `247`), **item errado/faltante/avariado** (*"recebi produto"* `1.324`, *"produto veio"* `349`), **rejeição à marca** (*"não recomendo"* `406`) e **documentação fiscal** (*"nota fiscal"* `260`).
+
+---
+
+## 5 Recomendações Práticas de Produto e Retenção
+
+1. **Régua de Retenção Proativa na Janela D+0 a D+2 de Atraso**:
+   - Acionar alertas automáticos e comunicação transparente assim que um pedido cruzar a data estimada (antes de atingir o penhasco de **+2 dias**, onde os detratores saltam para `46,2%`), oferecendo código de rastreio atualizado e voucher escalonado via Copiloto RAG para pedidos de alto risco.
+2. **Experiência Dedicada para Carrinhos Multi-Item / Multi-Seller**:
+   - Exibir claramente no checkout e no rastreamento quando um pedido será entregue em **pacotes separados** (por múltiplos vendedores/estoques), reduzindo drasticamente a percepção de "produto faltando" que faz pedidos de `2+` itens terem risco de `26%` a `36%`.
+3. **Governança e Curadoria Baseada em Score Histórico de Sellers**:
+   - Criar alertas de SLA e revisão de catálogo para sellers acima de `25%` de risco histórico (`seller_prior_detractor_rate`), separando causa raiz **logística** (recalibrar prazo de postagem) de **qualidade/erro de envio** (auditoria ou pausa preventiva nos ~42 sellers críticos).
+4. **Recalibração de Prazo Estimado e Malha Logística no RJ e Rotas Longas (NE/N)**:
+   - Priorizar renegociação de transportadoras e ajuste da folga do prazo prometido especialmente no **RJ** (alto volume + `13,5%` de atraso mesmo a 487 km) e nas rotas acima de 1.500 km, onde entregas pontuais protegem mais a nota do que prazos otimistas descumpridos.
+5. **Automação de Nota Fiscal e Triagem Semântica Contínua de Reclamações**:
+   - Automatizar o envio/consulta da **Nota Fiscal** (termo recorrente em 260 reclamações detratoras) no acompanhamento do pedido e usar o pipeline NLP + RAG (Sprints 2 e 3) para rotear automaticamente casos de *item faltante*, *avaria* e *atraso* para o playbook correto de reembolso ou retenção.
+
+---
+
+## Benchmark Inicial de Machine Learning (Pré-NLP — Validação Temporal)
+
+Avaliação preliminar em [`notebooks/02_model_benchmark_shap.ipynb`](notebooks/02_model_benchmark_shap.ipynb) usando `gold.mart_churn_features` (`train <= abr/2018`, `val = mai–jun/2018`, `test >= jun/2018`, base rate em `val`: `11,91%`):
+
+| Modelo | PR-AUC | ROC-AUC | F1 (t=0.5) | Brier Score | Recall@Top20% |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **XGBoost** | **0.4616** | **0.7792** | 0.4554 | 0.1338 | 58.03% |
+| **LightGBM** | 0.4612 | 0.7771 | **0.4585** | **0.1316** | **58.28%** |
+| **LogisticRegression (Baseline)** | 0.3425 | 0.7281 | 0.3765 | 0.1729 | 50.13% |
+
+---
+
+## Como Executar Localmente
+
+### 1. Ambiente Virtual e Dependências
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+### 2. Variáveis de Ambiente
+Copie `.env.example` para `.env` e ajuste suas credenciais:
+```powershell
+Copy-Item .env.example .env
+```
+
+### 3. Pipeline Medallion no PostgreSQL (`bronze` → `silver` → `gold`)
+Coloque os 9 arquivos CSV do dataset Olist em `base_de_dados/` e execute:
+```powershell
+python -m src.data.run_medallion
+```
+*(Opções úteis: `--skip-bronze` para reconstruir Silver+Gold; `--only-gold` para atualizar apenas a Gold após o enriquecimento NLP da Sprint 2.)*
+
+### 4. Subir MongoDB + Qdrant via Docker Compose e Ingerir Reviews
+```powershell
+docker compose up -d
+python -m src.data.ingest_mongo --drop
+```
+*(Se não tiver PostgreSQL instalado localmente, use `docker compose --profile full-stack up -d` para subir também o container do PostgreSQL 16.)*
+
+### 5. Abrir os Notebooks de Análise
+```powershell
+jupyter lab
+```
+Selecione o kernel **`Python (.venv - Olist Copilot)`** e abra `notebooks/01_eda_product_intelligence.ipynb`.
+
+---
+
+## Planejamento Completo
+Consulte [`plan.md`](plan.md) para o detalhamento completo das 4 Sprints, contratos da API FastAPI, estratégia anti-*data leakage* e matriz de riscos.

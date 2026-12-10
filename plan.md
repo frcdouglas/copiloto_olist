@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | **Domínio e Dataset** | **E-commerce real (Olist)** usando os 9 CSVs já disponíveis em `base_de_dados/` | Mantém 100% de fidelidade aos dados reais de pedidos, logística, pagamentos e reviews em português, sem fabricar colunas artificiais de assinatura/plano. |
 | **Definição do Target** | **Risco de Churn / Detração Pós-Pedido** (cancelamento, indisponibilidade ou experiência detratora severa que inviabiliza recompra) com split temporal rigoroso | Na Olist, ~97% dos compradores fazem apenas 1 pedido. Modelar risco de perda/detração + abandono é aderente ao negócio real de marketplace e evita *target* artificial. |
-| **Banco Relacional** | **PostgreSQL 16** | Armazena tabelas transacionais normalizadas e a camada analítica (`feature store` SQL via CTEs e Window Functions). |
+| **Banco Relacional** | **PostgreSQL (`olist`) com Arquitetura Medallion (`bronze`, `silver`, `gold`)** | Camada `bronze` (espelho bruto dos 9 CSVs), `silver` (limpa/tipada/normalizada com PKs, FKs e deduplicação) e `gold` materializada em **tabelas físicas** (visão 360º EDA, Feature Store SQL com Window Functions e KPIs pré-calculados). |
 | **Banco NoSQL** | **MongoDB 7** | Armazena os reviews desestruturados da Olist, enriquecimentos de NLP (sentimento + motivo) e logs das recomendações geradas pelo Copiloto. |
 | **Banco Vetorial & RAG** | **Qdrant + LangChain** | Qdrant roda como serviço dedicado no Docker (com painel web em `:6333/dashboard` e filtros por metadados) integrado ao ecossistema LangChain. |
 | **Provedor de LLM (RAG)** | **Configurável via LangChain (`.env`)**: padrão em nuvem gratuita (**Gemini API** ou **Groq**), com opção de fallback para **Ollama** local | Como o ambiente local é **CPU-only**, usar API gratuita garante latência baixa (< 3s) e zero pressão de RAM no Docker, mantendo desacoplamento de fornecedor via `LLMFactory`. |
@@ -143,16 +143,17 @@ copiloto-inteligencia-produto-retencao/
 │   ├── 01_eda_product_intelligence.ipynb
 │   └── 02_model_benchmark_shap.ipynb
 ├── sql/
-│   ├── 01_schema.sql                    # DDL PostgreSQL (tabelas, PKs, FKs e índices)
-│   ├── 02_feature_engineering.sql       # CTEs, Window Functions e mart de features
-│   └── 03_kpi_queries.sql               # Consultas otimizadas para GET /analytics/kpis
+│   ├── 01_bronze_schema.sql             # Camada Bronze: espelho bruto dos 9 CSVs (TEXT + ingested_at)
+│   ├── 02_silver_transform.sql          # Camada Silver: limpeza, tipagem, PKs/FKs e deduplicação
+│   └── 03_gold_marts.sql                # Camada Gold: tabelas físicas (EDA, Feature Store e KPIs)
 ├── src/
 │   ├── config/
 │   │   └── settings.py                  # Pydantic Settings (.env)
 │   ├── data/
-│   │   ├── ingest_postgres.py           # Carga idempotente dos CSVs no PostgreSQL
-│   │   ├── ingest_mongo.py              # Carga dos reviews no MongoDB
-│   │   └── feature_pipeline.py          # Extração da feature table + validação de qualidade
+│   │   ├── ingest_bronze.py             # Carga idempotente via PostgreSQL COPY para bronze.*
+│   │   ├── run_medallion.py             # Orquestrador Bronze -> Silver -> Gold + validações
+│   │   ├── check_db.py                  # Diagnóstico de conexão e inventário dos schemas
+│   │   └── ingest_mongo.py              # Carga dos reviews desestruturados no MongoDB
 │   ├── nlp/
 │   │   ├── sentiment_pipeline.py        # Inferência Transformer em lote (CPU-friendly)
 │   │   └── complaint_classifier.py      # Categorização de motivos de reclamação

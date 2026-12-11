@@ -9,8 +9,8 @@ Sistema ponta a ponta de **ciência de dados, engenharia de dados e IA generativ
 | Sprint | Escopo Principal | Status |
 | :--- | :--- | :---: |
 | **Sprint 1** | Modelagem Medallion no PostgreSQL (`bronze`/`silver`/`gold`), ingestão MongoDB, SQL analítico anti-*leakage*, EDA executiva e recomendações de produto | Concluída |
-| **Sprint 2** | Deep Learning NLP em CPU (sentimento + categorização de reclamações), benchmark ML com sinais históricos de NLP, SHAP e MLflow | Próxima |
-| **Sprint 3** | Base de conhecimento interna (8 documentos PT-BR), vetorização no Qdrant e motor RAG com LangChain | Planejada |
+| **Sprint 2** | Deep Learning NLP em CPU (sentimento + categorização de reclamações), benchmark ML com sinais históricos de NLP, SHAP e MLflow | Concluída |
+| **Sprint 3** | Base de conhecimento interna (8 documentos PT-BR), vetorização no Qdrant e motor RAG com LangChain | Próxima |
 | **Sprint 4** | FastAPI (Swagger + Pydantic), Dashboard Streamlit, Docker Compose completo, Pytest e CI no GitHub Actions | Planejada |
 
 ---
@@ -100,15 +100,37 @@ Como a Olist é um marketplace sem mensalidade (~93,6% dos pedidos vêm de clien
 
 ---
 
-## Benchmark Inicial de Machine Learning (Pré-NLP — Validação Temporal)
+## Resultados da Sprint 2 — Deep Learning (NLP em CPU), ML Tabular, SHAP e MLflow
 
-Avaliação preliminar em [`notebooks/02_model_benchmark_shap.ipynb`](notebooks/02_model_benchmark_shap.ipynb) usando `gold.mart_churn_features` (`train <= abr/2018`, `val = mai–jun/2018`, `test >= jun/2018`, base rate em `val`: `11,91%`):
+### 1. Pipeline NLP em CPU nos 42.687 Reviews com Texto (MongoDB → PostgreSQL)
+Processamos **100% dos 42.687 reviews com texto em português** no MongoDB (`olist_copilot.order_reviews`) em **~16 minutos em CPU** (`43,8 docs/s`, com lotes ordenados por tamanho e *checkpoints* incrementais a cada 512 documentos), combinando:
+- **Sentimento**: `lxyuan/distilbert-base-multilingual-cased-sentiments-student` (`positive`: **26.203 / 61,4%**, `negative`: **14.030 / 32,9%**, `neutral`: **2.454 / 5,7%**).
+- **Categorização de Reclamações**: embeddings multilíngues `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` + calibração de domínio PT-BR:
+  - `delivery_delay`: **6.929** (#1 causa de atrito)
+  - `wrong_or_missing_item`: **6.063** (#2 — corrobora o salto de risco em pedidos multi-item)
+  - `product_quality`: **3.987** (#3)
+  - `damaged_or_defective`: **1.157** (#4)
+  - `seller_or_support`: **861** | `freight_or_price`: **792** | `invoice_or_billing`: **733**
+- **Sincronização anti-*leakage***: **42.540 `order_id`s únicos** gravados em `silver.order_nlp_signals` e consolidados via *Window Functions* estritamente passadas (`INTERVAL '1 second' PRECEDING`) em `gold.mart_churn_features`.
 
-| Modelo | PR-AUC | ROC-AUC | F1 (t=0.5) | Brier Score | Recall@Top20% |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **XGBoost** | **0.4616** | **0.7792** | 0.4554 | 0.1338 | 58.03% |
-| **LightGBM** | 0.4612 | 0.7771 | **0.4585** | **0.1316** | **58.28%** |
-| **LogisticRegression (Baseline)** | 0.3425 | 0.7281 | 0.3765 | 0.1729 | 50.13% |
+### 2. Benchmark de Machine Learning — Ablação Antes vs Depois do NLP (Split Temporal)
+Avaliação em [`src/ml/train.py`](src/ml/train.py) e [`notebooks/02_model_benchmark_shap.ipynb`](notebooks/02_model_benchmark_shap.ipynb) com split *Out-of-Time* (`train <= abr/2018`, `val = mai–jun/2018`, `test = jun–out/2018` com base rate `11,14%`), rastreada no **MLflow**:
+
+| Modelo | Cenário | Val PR-AUC | Val ROC-AUC | Test PR-AUC | Test ROC-AUC | Test Recall@Top20% |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **XGBoost (Campeão)** | Sem NLP (43 feats) | 0.4581 | 0.7769 | 0.4785 | 0.7619 | 55.25% |
+| **XGBoost (Campeão)** | **Com NLP Histórico (47 feats)** | **0.4569** | **0.7787** | **0.4776** | **0.7604** | **55.87%** (+0,62pp) |
+| **LightGBM** | Sem NLP (43 feats) | 0.4536 | 0.7730 | 0.4778 | 0.7567 | 56.04% |
+| **LightGBM** | **Com NLP Histórico (47 feats)** | **0.4539** | **0.7749** | **0.4785** | **0.7568** | **56.44%** (+0,40pp) |
+| **LogisticRegression** | Sem NLP (43 feats) | 0.3425 | 0.7281 | 0.3394 | 0.6795 | 45.67% |
+| **LogisticRegression** | **Com NLP Histórico (47 feats)** | 0.3421 | 0.7290 | 0.3394 | 0.6802 | **45.95%** (+0,28pp) |
+
+> A inclusão de sinais históricos de sentimento NLP elevou consistentemente `Val ROC-AUC` e `Test Recall@Top20%` nas **3 famílias de modelos**, mantendo ganho realista por respeitar integralmente a regra **zero *data leakage*** (apenas sentimento passado de sellers, categorias e clientes entra no treino).
+
+### 3. Explicabilidade Global com SHAP (`TreeExplainer`)
+Os principais fatores globais de risco no **XGBoost Campeão** confirmam integralmente os achados da EDA — e já incluem **2 sinais de Deep Learning NLP no Top 15** (*Sentimento médio histórico do vendedor* em **#8** e *Sentimento médio histórico da categoria* em **#15**):
+
+![Importância Global SHAP — Fatores de Risco de Churn/Detração](docs/images/shap_global_summary.png)
 
 ---
 
@@ -141,7 +163,22 @@ python -m src.data.ingest_mongo --drop
 ```
 *(Se não tiver PostgreSQL instalado localmente, use `docker compose --profile full-stack up -d` para subir também o container do PostgreSQL 16.)*
 
-### 5. Abrir os Notebooks de Análise
+### 5. Pipeline NLP em CPU, Sincronização Gold e Treinamento ML + SHAP + MLflow (Sprint 2)
+```powershell
+# Enriquecer reviews no MongoDB (use --limit 500 para teste rápido)
+python -m src.nlp.sentiment_pipeline
+
+# Sincronizar sinais NLP para PostgreSQL Silver e atualizar tabelas Gold físicas
+python -m src.nlp.sync_to_postgres --refresh-gold
+
+# Rodar ablação (Sem NLP vs Com NLP), gerar SHAP e registrar no MLflow
+python -m src.ml.train --compare-nlp
+
+# Abrir interface local do MLflow
+mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000
+```
+
+### 6. Abrir os Notebooks de Análise e Benchmark
 ```powershell
 jupyter lab
 ```

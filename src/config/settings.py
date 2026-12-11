@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.1"
 
+    # NLP Models (CPU-friendly defaults)
+    nlp_sentiment_model: str = "lxyuan/distilbert-base-multilingual-cased-sentiments-student"
+    nlp_embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+
     # MLflow & App
     mlflow_tracking_uri: str = "http://localhost:5000"
     api_base_url: str = "http://localhost:8000"

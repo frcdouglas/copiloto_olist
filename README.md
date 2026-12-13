@@ -10,8 +10,8 @@ Sistema ponta a ponta de **ciência de dados, engenharia de dados e IA generativ
 | :--- | :--- | :---: |
 | **Sprint 1** | Modelagem Medallion no PostgreSQL (`bronze`/`silver`/`gold`), ingestão MongoDB, SQL analítico anti-*leakage*, EDA executiva e recomendações de produto | Concluída |
 | **Sprint 2** | Deep Learning NLP em CPU (sentimento + categorização de reclamações), benchmark ML com sinais históricos de NLP, SHAP e MLflow | Concluída |
-| **Sprint 3** | Base de conhecimento interna (8 documentos PT-BR), vetorização no Qdrant e motor RAG com LangChain | Próxima |
-| **Sprint 4** | FastAPI (Swagger + Pydantic), Dashboard Streamlit, Docker Compose completo, Pytest e CI no GitHub Actions | Planejada |
+| **Sprint 3** | Base de conhecimento interna (8 documentos PT-BR), vetorização no Qdrant e motor RAG com LangChain | Concluída |
+| **Sprint 4** | FastAPI (Swagger + Pydantic), Dashboard Streamlit, Docker Compose completo, Pytest e CI no GitHub Actions | Próxima |
 
 ---
 
@@ -134,6 +134,18 @@ Os principais fatores globais de risco no **XGBoost Campeão** confirmam integra
 
 ---
 
+## Resultados da Sprint 3 — IA Generativa com RAG (LangChain + Qdrant)
+
+- **Base de Conhecimento Corporativa (`knowledge_base/`)**: **8 documentos internos em PT-BR** com metadados YAML estruturados (`POL-RET-001`, `MAN-LOG-002`, `POL-TRK-003`, `PBK-SEL-004`, `FAQ-SYS-005`, `GUI-COM-006`, `MAT-PRD-007`, `POL-VIP-008`), diretamente fundamentados nos achados da EDA e dos clusters NLP.
+- **Vetorização no Qdrant (`src/rag/ingest_docs.py`)**: chunking estrutural por cabeçalhos Markdown (`40 chunks`, embeddings locais multilíngues de `384 dimensões` em `6,45s` na CPU) + índices de payload (`doc_id`, `doc_type`, `department`, `applies_to_complaint`).
+- **Retriever Híbrido (`src/rag/retriever.py`)**: busca densa no Qdrant + *rerank* léxico para códigos/termos de política + controle de diversidade por documento (`max_per_doc=2`).
+  - Avaliação no *Golden Set* (`12` perguntas de negócio em `src/rag/eval_rag.py`): **Hit Rate@1 = `91,67%`** | **Hit Rate@3 = `100,0%`** | **MRR = `0,9583`**.
+- **Motor LangChain + Integração Ponta a Ponta (`src/rag/copilot_chain.py`)**:
+  - `LLMFactory` (`src/rag/llm_factory.py`) configurável via `.env` para **Gemini API**, **Groq** ou **Ollama**, com *fallback* determinístico fundamentado (`grounded_fallback`) quando não há chave de API configurada (útil para CI e demos offline).
+  - Fluxo `predict_and_recommend` integrando **PostgreSQL Gold → XGBoost → SHAP → MongoDB NLP → Qdrant RAG → auditoria em `copilot_interactions`** em **~360 ms**.
+
+---
+
 ## Como Executar Localmente
 
 ### 1. Ambiente Virtual e Dependências
@@ -178,7 +190,17 @@ python -m src.ml.train --compare-nlp
 mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000
 ```
 
-### 6. Abrir os Notebooks de Análise e Benchmark
+### 6. Indexação Vetorial no Qdrant e Avaliação do RAG (Sprint 3)
+```powershell
+# Indexar os 8 documentos internos no Qdrant (http://localhost:6333/dashboard)
+python -m src.rag.ingest_docs
+
+# Avaliar Hit Rate@k / MRR e rodar smoke test ponta a ponta do Copiloto
+python -m src.rag.eval_rag
+```
+*(Opcional: adicione `GEMINI_API_KEY` ou `GROQ_API_KEY` no `.env` para ativar a síntese generativa via LangChain; sem chave, o sistema opera em `grounded_fallback` citando as políticas recuperadas.)*
+
+### 7. Abrir os Notebooks de Análise e Benchmark
 ```powershell
 jupyter lab
 ```

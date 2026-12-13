@@ -42,16 +42,20 @@ def render_sidebar() -> tuple[str | None, str | None]:
     try:
         health = api_get("/health")
         status_ok = health.get("status") == "ok"
-        st.sidebar.success("API Saudável") if status_ok else st.sidebar.warning("API Degradada")
+        if status_ok:
+            st.sidebar.success("API Saudável")
+        else:
+            st.sidebar.warning("API Degradada")
         st.sidebar.markdown(
             f"- **Modelo ML:** `{health.get('ml_model')}`\n"
             f"- **LLM RAG:** `{health.get('llm_provider')}` (`{health.get('llm_model')}`)"
         )
         services = health.get("services", {})
         cols = st.sidebar.columns(3)
-        for col, svc in zip(cols, ("postgres", "mongodb", "qdrant"), strict=True):
-            is_up = services.get(svc) == "up"
-            col.metric(svc.upper()[:6], "UP" if is_up else "DOWN")
+        service_labels = (("postgres", "PG"), ("mongodb", "MONGO"), ("qdrant", "QDRANT"))
+        for col, (svc_key, svc_label) in zip(cols, service_labels, strict=True):
+            is_up = services.get(svc_key) == "up"
+            col.metric(svc_label, "UP" if is_up else "DOWN")
     except Exception as exc:  # noqa: BLE001
         st.sidebar.error(f"Não foi possível conectar à API em `{API_BASE_URL}`.\n\nErro: {exc}")
 

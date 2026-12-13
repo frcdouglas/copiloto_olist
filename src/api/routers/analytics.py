@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from src.api.dependencies import get_analytics_service
 from src.api.schemas import AnalyticsKpisResponse, SampleOrdersResponse
@@ -38,12 +38,18 @@ def get_kpis(
         Query(description="Data final YYYY-MM-DD"),
     ] = None,
 ) -> dict:
-    return analytics.get_kpis(
-        state=state,
-        category=category,
-        start_date=start_date,
-        end_date=end_date,
-    )
+    try:
+        return analytics.get_kpis(
+            state=state,
+            category=category,
+            start_date=start_date,
+            end_date=end_date,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"PostgreSQL analytics query failed: {type(exc).__name__}: {exc}",
+        ) from exc
 
 
 @router.get(
@@ -55,4 +61,10 @@ def get_sample_orders(
     analytics: Annotated[AnalyticsService, Depends(get_analytics_service)],
     limit: Annotated[int, Query(ge=2, le=40)] = 12,
 ) -> dict:
-    return {"samples": analytics.get_sample_orders(limit=limit)}
+    try:
+        return {"samples": analytics.get_sample_orders(limit=limit)}
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"PostgreSQL sample orders query failed: {type(exc).__name__}: {exc}",
+        ) from exc

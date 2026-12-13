@@ -29,7 +29,7 @@ jobs:
         run: ruff check src tests
 
       - name: Run Pytest suite
-        run: pytest -v
+        run: python -m pytest -v
 
       - name: Validate docker-compose.yml
         run: |

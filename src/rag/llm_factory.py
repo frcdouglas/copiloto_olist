@@ -38,7 +38,6 @@ def build_chat_model(settings: Settings | None = None) -> LLMSelection:
         llm = ChatGoogleGenerativeAI(
             model=cfg.gemini_model,
             google_api_key=cfg.gemini_api_key,
-            temperature=0.15,
             max_retries=2,
         )
         return LLMSelection(

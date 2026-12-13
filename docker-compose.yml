@@ -31,8 +31,55 @@ services:
         limits:
           memory: 1G
 
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    container_name: olist_copilot_api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Connect to host PostgreSQL by default (override POSTGRES_HOST=postgres when using --profile full-stack)
+      POSTGRES_HOST: ${DOCKER_POSTGRES_HOST:-host.docker.internal}
+      MONGO_URI: mongodb://mongodb:27017
+      QDRANT_URL: http://qdrant:6333
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data/models:/app/data/models:ro
+      - hf_cache:/root/.cache/huggingface
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: docker/dashboard.Dockerfile
+    container_name: olist_copilot_dashboard
+    restart: unless-stopped
+    environment:
+      API_BASE_URL: http://api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      - api
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
   # Optional PostgreSQL container for environments without a local PostgreSQL server.
-  # Start with: docker compose --profile full-stack up -d
+  # Start with: docker compose --profile full-stack up -d --build
   postgres:
     image: postgres:16-alpine
     container_name: olist_copilot_postgres
@@ -60,3 +107,4 @@ volumes:
   mongodb_data:
   qdrant_data:
   postgres_data:
+  hf_cache:

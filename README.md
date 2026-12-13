@@ -11,7 +11,7 @@ Sistema ponta a ponta de **ciência de dados, engenharia de dados e IA generativ
 | **Sprint 1** | Modelagem Medallion no PostgreSQL (`bronze`/`silver`/`gold`), ingestão MongoDB, SQL analítico anti-*leakage*, EDA executiva e recomendações de produto | Concluída |
 | **Sprint 2** | Deep Learning NLP em CPU (sentimento + categorização de reclamações), benchmark ML com sinais históricos de NLP, SHAP e MLflow | Concluída |
 | **Sprint 3** | Base de conhecimento interna (8 documentos PT-BR), vetorização no Qdrant e motor RAG com LangChain | Concluída |
-| **Sprint 4** | FastAPI (Swagger + Pydantic), Dashboard Streamlit, Docker Compose completo, Pytest e CI no GitHub Actions | Próxima |
+| **Sprint 4** | FastAPI (Swagger + Pydantic), Dashboard Streamlit, Docker Compose completo, Pytest e CI no GitHub Actions | Concluída |
 
 ---
 
@@ -141,8 +141,31 @@ Os principais fatores globais de risco no **XGBoost Campeão** confirmam integra
 - **Retriever Híbrido (`src/rag/retriever.py`)**: busca densa no Qdrant + *rerank* léxico para códigos/termos de política + controle de diversidade por documento (`max_per_doc=2`).
   - Avaliação no *Golden Set* (`12` perguntas de negócio em `src/rag/eval_rag.py`): **Hit Rate@1 = `91,67%`** | **Hit Rate@3 = `100,0%`** | **MRR = `0,9583`**.
 - **Motor LangChain + Integração Ponta a Ponta (`src/rag/copilot_chain.py`)**:
-  - `LLMFactory` (`src/rag/llm_factory.py`) configurável via `.env` para **Gemini API**, **Groq** ou **Ollama**, com *fallback* determinístico fundamentado (`grounded_fallback`) quando não há chave de API configurada (útil para CI e demos offline).
-  - Fluxo `predict_and_recommend` integrando **PostgreSQL Gold → XGBoost → SHAP → MongoDB NLP → Qdrant RAG → auditoria em `copilot_interactions`** em **~360 ms**.
+  - `LLMFactory` (`src/rag/llm_factory.py`) configurável via `.env` para **Gemini API (`gemini-3.5-flash-lite`)**, **Groq** ou **Ollama**, com *fallback* determinístico fundamentado (`grounded_fallback`) quando não há chave de API configurada (útil para CI e demos offline).
+  - Fluxo `predict_and_recommend` integrando **PostgreSQL Gold → XGBoost → SHAP → MongoDB NLP → Qdrant RAG → auditoria em `copilot_interactions`** (validado ao vivo com Gemini API citando `[POL-RET-001]` e `[POL-VIP-008]`).
+
+---
+
+## Resultados da Sprint 4 — FastAPI, Streamlit, Docker Compose, Pytest e CI
+
+### Endpoints da API REST (`src/api/` — Swagger em `/docs`)
+| Método e Rota | Descrição |
+| :--- | :--- |
+| `GET /health` | Verifica conectividade com PostgreSQL, MongoDB, Qdrant, modelo ML carregado e provedor LLM |
+| `POST /predict` | Recebe `customer_unique_id` ou `order_id`, calcula risco de churn + Top fatores SHAP, consulta último review NLP no MongoDB e gera plano de retenção via RAG |
+| `POST /copilot/ask` | Responde perguntas abertas de produto/CS combinando busca híbrida no Qdrant com KPIs reais do PostgreSQL e MongoDB |
+| `GET /analytics/kpis` | Métricas agregadas (com filtros opcionais `state`, `category`, `start_date`, `end_date`) direto da camada Gold + distribuição NLP |
+| `GET /analytics/sample-orders` | Retorna pedidos reais do *holdout* (alto risco e saudáveis) para demonstração imediata no Swagger e Streamlit |
+
+### Interface Demo (`src/dashboard/app.py`)
+Dashboard **Streamlit** consumindo exclusivamente a FastAPI com 3 abas interativas:
+1. **Painel Executivo (KPIs)** com filtros por UF e categoria, série mensal e distribuição de sentimentos/reclamações NLP.
+2. **Diagnóstico & Retenção (ML + SHAP + RAG)** com gráfico de impacto SHAP local, review real do MongoDB e plano de retenção gerado pelo Gemini com fontes expansíveis.
+3. **Chat Copiloto (RAG)** com perguntas rápidas, filtro por motivo NLP e citações do Qdrant.
+
+### Empacotamento, Testes e CI
+- **Docker**: [`docker/api.Dockerfile`](docker/api.Dockerfile), [`docker/dashboard.Dockerfile`](docker/dashboard.Dockerfile) e [`docker-compose.yml`](docker-compose.yml) orquestrando MongoDB, Qdrant, FastAPI (`:8000`) e Streamlit (`:8501`) — mais PostgreSQL opcional via `--profile full-stack`.
+- **Qualidade & CI**: suíte [`tests/`](tests/) (`19` testes unitários e de contrato FastAPI via `pytest`) + pipeline [`.github/workflows/ci.yml`](.github/workflows/ci.yml) executando `ruff`, `pytest` e validação do `docker-compose.yml`.
 
 ---
 
@@ -200,7 +223,33 @@ python -m src.rag.eval_rag
 ```
 *(Opcional: adicione `GEMINI_API_KEY` ou `GROQ_API_KEY` no `.env` para ativar a síntese generativa via LangChain; sem chave, o sistema opera em `grounded_fallback` citando as políticas recuperadas.)*
 
-### 7. Abrir os Notebooks de Análise e Benchmark
+### 7. Subir a API FastAPI e o Dashboard Streamlit (Sprint 4)
+
+**Modo local (usando `.venv`):**
+```powershell
+# Terminal 1 — API FastAPI (Swagger em http://localhost:8000/docs)
+uvicorn src.api.main:app --reload --port 8000
+
+# Terminal 2 — Dashboard Streamlit (http://localhost:8501)
+streamlit run src/dashboard/app.py
+```
+
+**Modo containerizado completo (Docker Compose):**
+```powershell
+# Sobe MongoDB + Qdrant + FastAPI (:8000) + Streamlit (:8501) conectados ao PostgreSQL local
+docker compose up -d --build
+
+# Ou incluindo também o container PostgreSQL 16:
+docker compose --profile full-stack up -d --build
+```
+
+### 8. Testes Automatizados e Lint
+```powershell
+ruff check src tests
+pytest -v
+```
+
+### 9. Abrir os Notebooks de Análise e Benchmark
 ```powershell
 jupyter lab
 ```
